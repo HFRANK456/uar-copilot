@@ -172,7 +172,7 @@ function Steps({
   const resolved = (identities?.summary.accounts ?? 0) > 0 && (identities?.summary.not_resolved ?? 0) === 0
   const ready = Boolean(identities?.summary.ready_for_analysis)
   const steps: { label: string; done: boolean; soon?: boolean }[] = [
-    { label: 'Upload HR roster', done: hasHr },
+    { label: 'Add HR roster', done: hasHr },
     { label: 'Upload access lists', done: hasAccess },
     { label: 'Match accounts to people', done: resolved },
     { label: 'Resolve the queue', done: ready },
@@ -224,7 +224,9 @@ function SourcesSection({ campaign, onChange }: { campaign: Campaign; onChange: 
       const c = r.counts
       setMessage({
         kind: 'ok',
-        text: `Pulled ${c.accounts} accounts with ${c.entitlement_grants} entitlement grants from ${conn.label}.`,
+        text: conn.provides === 'hr_roster'
+          ? `Loaded the HR roster from ${conn.name}: ${c.people_created} new people, ${c.people_updated} updated.`
+          : `Pulled ${c.accounts} accounts with ${c.entitlement_grants} entitlement grants from ${conn.label}.`,
         warnings: r.warnings,
       })
       setConnId('')
@@ -311,21 +313,23 @@ function SourcesSection({ campaign, onChange }: { campaign: Campaign; onChange: 
             <h3>Pull from a connection</h3>
             {pullable.length === 0 ? (
               <p className="panel-text">
-                Connect Microsoft Entra ID, Google Workspace or Jira in <Link to="/workspace">Workspace settings</Link> to pull users and
-                their access directly, without exporting a file.
+                Connect Microsoft Entra ID, Google Workspace, Jira or your payroll/HR system in <Link to="/workspace">Workspace settings</Link>
+                {' '}to pull users, their access and the HR roster directly, without exporting a file.
               </p>
             ) : (
               <>
-                <p className="panel-text">Fetches current users and their admin roles or groups, read-only.</p>
+                <p className="panel-text">Fetches current users and their admin roles or groups, or the HR roster, read-only.</p>
                 <select className="text-input" value={connId} onChange={(e) => setConnId(e.target.value)}
                   aria-label="Connection to pull from">
                   <option value="">Choose a connection…</option>
                   {pullable.map((c) => (
-                    <option key={c.id} value={c.id}>{c.label}{c.status === 'error' ? ' (not working)' : ''}</option>
+                    <option key={c.id} value={c.id}>
+                      {c.provides === 'hr_roster' ? `HR roster: ${c.name}` : c.label}{c.status === 'error' ? ' (not working)' : ''}
+                    </option>
                   ))}
                 </select>
                 <button type="button" className="primary" disabled={!connId || busy !== null} onClick={pull}>
-                  {busy === 'pull' ? 'Pulling…' : 'Pull access list'}
+                  {busy === 'pull' ? 'Pulling…' : pullable.find((c) => c.id === connId)?.provides === 'hr_roster' ? 'Pull HR roster' : 'Pull access list'}
                 </button>
               </>
             )}

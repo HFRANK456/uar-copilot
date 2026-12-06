@@ -176,11 +176,26 @@ def ingest_hr_roster(
     _check_size(raw, filename)
     mappings: List[ColumnMapping] = []
     df = map_columns(_read_table(raw, filename), HR_ROSTER_ALIASES, "hr_roster", mappings)
+    return load_hr_frame(session, campaign, df, raw, filename, mappings, actor)
+
+
+def load_hr_frame(
+    session: Session,
+    campaign: Campaign,
+    df: pd.DataFrame,
+    raw: bytes,
+    filename: Optional[str],
+    mappings: List[ColumnMapping],
+    actor: str,
+    source: str = "upload",
+) -> IngestResult:
+    """Load a roster already in canonical columns (from a file or a connector) into People."""
     if "employee_id" not in df.columns and "email" not in df.columns:
         raise IngestError("HR roster needs an employee ID or email column")
 
     _prepare_campaign(session, campaign, actor)
-    snap = _snapshot(session, campaign, SourceKind.hr_roster, raw, filename, actor, df, mappings, None)
+    snap = _snapshot(session, campaign, SourceKind.hr_roster, raw, filename, actor, df, mappings, None,
+                     source=source)
 
     created = updated = skipped = 0
     warnings: List[str] = []

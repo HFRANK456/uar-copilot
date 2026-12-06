@@ -1,4 +1,4 @@
-"""Workspace connections (Google Workspace, Jira Cloud): add, list, test, remove.
+"""Workspace connections (Google Workspace, Jira Cloud, Entra ID, HR via Finch): add, list, test, remove.
 
 Only workspace owners and admins can see or change connections. Secrets go in, never out.
 """
@@ -58,6 +58,40 @@ def create_connection(body: ConnectionIn, ctx: Ctx = Depends(get_ctx)):
     except SecretsUnavailable as exc:
         raise secrets_unavailable(exc) from exc
     log.info("connection added", extra={"tenant": str(ctx.tenant_id), "kind": body.kind, "actor": ctx.actor})
+    return out
+
+
+class FinchStartIn(BaseModel):
+    company_name: str
+
+
+class FinchFinishIn(BaseModel):
+    code: str
+
+
+@router.post("/finch/session")
+def start_finch(body: FinchStartIn, ctx: Ctx = Depends(get_ctx)):
+    """A Finch Connect link where the client's payroll admin signs in to their HR system."""
+    ctx.activate()
+    ctx.need(MANAGERS, "add connections")
+    try:
+        return connection_service.start_finch(ctx.tenant_id, body.company_name)
+    except ConnectorError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.post("/finch/complete", status_code=status.HTTP_201_CREATED)
+def finish_finch(body: FinchFinishIn, ctx: Ctx = Depends(get_ctx)):
+    """Finish a Finch Connect sign-in: exchange its code, save the connection and test it."""
+    ctx.activate()
+    ctx.need(MANAGERS, "add connections")
+    try:
+        out = connection_service.finish_finch(ctx.session, ctx.tenant_id, body.code, ctx.actor)
+    except ConnectorError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except SecretsUnavailable as exc:
+        raise secrets_unavailable(exc) from exc
+    log.info("connection added", extra={"tenant": str(ctx.tenant_id), "kind": "finch", "actor": ctx.actor})
     return out
 
 
