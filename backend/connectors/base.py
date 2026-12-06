@@ -32,6 +32,20 @@ class AccessPull:
                           sort_keys=True, indent=1, default=str).encode("utf-8")
 
 
+@dataclass
+class RosterPull:
+    """HR roster rows in the roster's canonical columns, plus the raw responses for the snapshot."""
+
+    source: str
+    rows: List[Dict[str, Any]]
+    raw_pages: List[Any] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+    def raw_bytes(self) -> bytes:
+        return json.dumps({"source": self.source, "pages": self.raw_pages},
+                          sort_keys=True, indent=1, default=str).encode("utf-8")
+
+
 def client(**kwargs: Any) -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT, transport=transport_factory(), **kwargs)
 

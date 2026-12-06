@@ -350,7 +350,7 @@ export type Member = {
   is_you: boolean
 }
 
-export type ConnectionKind = 'google_workspace' | 'jira_cloud' | 'entra_id'
+export type ConnectionKind = 'google_workspace' | 'jira_cloud' | 'entra_id' | 'finch'
 
 export type Connection = {
   id: string
@@ -367,6 +367,8 @@ export type Connection = {
     issue_type?: string
     tenant_id?: string
     client_id?: string
+    provider_id?: string
+    company_name?: string
   }
   status: 'untested' | 'ok' | 'error'
   last_checked_at: string | null
@@ -374,6 +376,7 @@ export type Connection = {
   created_by: string | null
   created_at: string | null
   can_create_tickets: boolean
+  provides?: 'access_list' | 'hr_roster'
   message?: string
 }
 
@@ -387,6 +390,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   google_workspace: 'Google Workspace',
   jira_cloud: 'Jira Cloud',
   entra_id: 'Microsoft Entra ID',
+  finch: 'HR system (Finch)',
 }
 
 /** The workspace's connections, for owners and admins (everyone else gets an empty list). */

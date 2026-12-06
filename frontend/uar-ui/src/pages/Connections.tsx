@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useApi, useConnections, type Connection, type ConnectionKind } from '../api'
 
 const GOOGLE_SCOPES =
@@ -10,7 +11,12 @@ function errorText(err: unknown) {
 
 const ENTRA_PERMISSIONS = ['User.Read.All', 'RoleManagement.Read.Directory', 'AuditLog.Read.All']
 
+function providerName(id?: string) {
+  return (id ?? 'HR system').replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
+}
+
 function describe(c: Connection) {
+  if (c.kind === 'finch') return `${providerName(c.config.provider_id)} through Finch${c.config.company_name ? ` · ${c.config.company_name}` : ''} · HR roster`
   if (c.kind === 'entra_id') return `tenant ${c.config.tenant_id} · app ${c.config.client_id}`
   if (c.kind === 'google_workspace') return `${c.config.domain} · acting as ${c.config.admin_email}`
   const tickets = c.config.project_key ? `tickets go to project ${c.config.project_key}` : 'no ticket project set'
@@ -45,6 +51,8 @@ export function ConnectionsPanel() {
   const [tenantId, setTenantId] = useState('')
   const [clientId, setClientId] = useState('')
   const [clientSecret, setClientSecret] = useState('')
+  // HR system through Finch
+  const [companyName, setCompanyName] = useState('')
 
   async function run(label: string, fn: () => Promise<string | void>) {
     setBusy(label)
@@ -88,10 +96,21 @@ export function ConnectionsPanel() {
     setTenantId('')
     setClientId('')
     setClientSecret('')
+    setCompanyName('')
     setFormKey((k) => k + 1)
   }
 
+  async function startFinch() {
+    await run('add', async () => {
+      const r = await api<{ connect_url: string }>('/connections/finch/session', {
+        method: 'POST', body: JSON.stringify({ company_name: companyName }),
+      })
+      window.location.assign(r.connect_url)
+    })
+  }
+
   async function add() {
+    if (kind === 'finch') return startFinch()
     const body =
       kind === 'google_workspace'
         ? { kind, config: { admin_email: adminEmail }, secret: { service_account: keyFile?.json } }
@@ -117,7 +136,9 @@ export function ConnectionsPanel() {
         ? site.trim() !== '' && jiraEmail.includes('@') && token.trim() !== ''
         : kind === 'entra_id'
           ? tenantId.trim() !== '' && clientId.trim() !== '' && clientSecret.trim() !== ''
-          : false
+          : kind === 'finch'
+            ? companyName.trim() !== ''
+            : false
 
   return (
     <section className="panel">
@@ -126,8 +147,8 @@ export function ConnectionsPanel() {
         {connections && <span className="badge">{connections.length}</span>}
       </div>
       <p className="panel-text">
-        Pull users and their access straight from your systems instead of exporting files, and send remediation
-        tickets to Jira. Access is read-only, except creating tickets in the Jira project you choose. Keys are
+        Pull users and their access straight from your systems, and the HR roster from your payroll or HR
+        system, instead of exporting files, and send remediation tickets to Jira. Access is read-only, except creating tickets in the Jira project you choose. Keys are
         stored encrypted and never shown again.
       </p>
       {(error || loadError) && <div className="error">{error || loadError}</div>}
@@ -178,6 +199,7 @@ export function ConnectionsPanel() {
             <option value="google_workspace">Google Workspace (users, suspended accounts, admin roles)</option>
             <option value="entra_id">Microsoft Entra ID / Microsoft 365 (users, disabled and guest accounts, admin roles)</option>
             <option value="jira_cloud">Jira Cloud (users and groups; remediation tickets)</option>
+            <option value="finch">HR roster from payroll: Gusto, ADP, Paychex, Justworks, Rippling and more (through Finch)</option>
           </select>
         </label>
 
@@ -286,12 +308,77 @@ export function ConnectionsPanel() {
           </>
         )}
 
+        {kind === 'finch' && (
+          <>
+            <details className="setup-steps" open>
+              <summary>How this works (about 3 minutes, needs someone who can sign in to payroll)</summary>
+              <ol>
+                <li>Enter the company's name and click <strong>Continue to Finch</strong>.</li>
+                <li>Finch opens. Pick the payroll or HR system (Gusto, ADP, Paychex, Justworks, Rippling, …) and sign
+                  in as an admin of it, or follow Finch's steps to invite UAR Copilot as a user.</li>
+                <li>Approve the requested data. Finch sends you back here and the connection is tested.</li>
+              </ol>
+              <p className="hint">
+                Read-only. UAR Copilot reads the employee directory, work emails, managers, departments, titles,
+                employment status and start and end dates. It doesn't ask for pay, tax or Social Security numbers.
+                The first sync can take a few minutes for some providers.
+              </p>
+            </details>
+            <label className="field">
+              <span>Company name</span>
+              <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Acme Inc."
+                maxLength={255} autoComplete="off" />
+            </label>
+          </>
+        )}
+
         {kind && (
           <button type="button" className="primary" disabled={!ready || busy !== null} onClick={add}>
-            {busy === 'add' ? 'Connecting…' : 'Connect and test'}
+            {busy === 'add' ? 'Connecting…' : kind === 'finch' ? 'Continue to Finch' : 'Connect and test'}
           </button>
         )}
       </div>
+    </section>
+  )
+}
+
+/** Finch sends the browser here after the payroll sign-in, with a one-time code to finish the connection. */
+export function FinchCallbackPage() {
+  const api = useApi()
+  const [params] = useSearchParams()
+  const code = params.get('code')
+  const finchError = params.get('error_description') || params.get('error')
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(
+    code ? null : { ok: false, text: finchError ? `Finch: ${finchError}` : 'Finch did not send a sign-in code back.' },
+  )
+  const started = useRef(false)
+
+  useEffect(() => {
+    if (!code || started.current) return
+    started.current = true
+    api<Connection>('/connections/finch/complete', { method: 'POST', body: JSON.stringify({ code }) })
+      .then((c) =>
+        setResult({
+          ok: c.status === 'ok',
+          text: c.status === 'ok' ? `${c.name} connected. ${c.message ?? ''}` : `${c.name} was saved, but: ${c.message ?? c.last_error}`,
+        }),
+      )
+      .catch((err) => setResult({ ok: false, text: errorText(err) }))
+  }, [api, code])
+
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <h2>Connecting your HR system</h2>
+      </div>
+      {!result && <p className="panel-text">Finishing the connection with Finch…</p>}
+      {result && <div className={result.ok ? 'notice' : 'error'}>{result.text}</div>}
+      {result && (
+        <p className="panel-text">
+          <Link to="/workspace">Back to Workspace settings</Link>
+          {result.ok && ' · In a campaign, use Sources → Pull from a connection to load the HR roster.'}
+        </p>
+      )}
     </section>
   )
 }

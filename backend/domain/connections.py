@@ -1,4 +1,4 @@
-"""Connections: a workspace's saved links to Google Workspace, Jira Cloud and later systems.
+"""Connections: a workspace's saved links to Google Workspace, Jira Cloud, Entra ID and HR systems.
 
 Credentials are encrypted at rest (see connectors.secrets) and never leave the server: the API
 returns only the non-secret config. A pull fetches an application's accounts and entitlements
@@ -21,25 +21,29 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.connectors import entra_id, google_workspace, jira_cloud, secrets
+from backend.connectors import entra_id, finch, google_workspace, jira_cloud, secrets
 from backend.connectors.base import ConnectorError
 from backend.db.models import Application, Campaign, Connection, SourceKind, SourceSnapshot
 from backend.domain import remediation as remediation_service
 from backend.domain.evidence import record_event
-from backend.domain.ingest import IngestResult, load_access_frame
+from backend.domain.ingest import IngestResult, load_access_frame, load_hr_frame
 from schemas.user_schema import ColumnMapping
 
 KINDS: Dict[str, ModuleType] = {"google_workspace": google_workspace, "jira_cloud": jira_cloud,
-                                "entra_id": entra_id}
-LABELS = {"google_workspace": "Google Workspace", "jira_cloud": "Jira Cloud", "entra_id": "Microsoft Entra ID"}
+                                "entra_id": entra_id, "finch": finch}
+LABELS = {"google_workspace": "Google Workspace", "jira_cloud": "Jira Cloud", "entra_id": "Microsoft Entra ID",
+          "finch": "HR system (Finch)"}
 CANONICAL = ["native_id", "username", "email", "display_name", "status", "role", "last_login"]
+HR_CANONICAL = ["employee_id", "email", "name", "manager", "department", "title", "status", "hire_date",
+                "termination_date"]
 
 
 def _out(c: Connection) -> Dict[str, Any]:
     return {"id": c.id, "kind": c.kind, "label": LABELS.get(c.kind, c.kind), "name": c.name,
             "config": c.config or {}, "status": c.status, "last_checked_at": c.last_checked_at,
             "last_error": c.last_error, "created_by": c.created_by, "created_at": c.created_at,
-            "can_create_tickets": c.kind == "jira_cloud" and bool((c.config or {}).get("project_key"))}
+            "can_create_tickets": c.kind == "jira_cloud" and bool((c.config or {}).get("project_key")),
+            "provides": "hr_roster" if hasattr(KINDS.get(c.kind), "pull_roster") else "access_list"}
 
 
 def list_connections(session: Session) -> List[Dict[str, Any]]:
@@ -100,6 +104,8 @@ def test(session: Session, conn_id: uuid.UUID) -> Dict[str, Any]:
 def pull_into_campaign(session: Session, campaign: Campaign, conn_id: uuid.UUID, actor: str,
                        application_name: Optional[str] = None) -> IngestResult:
     c = _get(session, conn_id)
+    if hasattr(KINDS[c.kind], "pull_roster"):
+        return _pull_roster(session, campaign, c, actor)
     if not hasattr(KINDS[c.kind], "pull"):
         raise ConnectorError(f"{LABELS[c.kind]} connections can't pull access lists.")
     pulled = _run(c, lambda m, cfg, sec: m.pull(cfg, sec))
@@ -115,6 +121,59 @@ def pull_into_campaign(session: Session, campaign: Campaign, conn_id: uuid.UUID,
         "config": c.config, "warnings": pulled.warnings}, actor)
     result.warnings = pulled.warnings + result.warnings
     return result
+
+
+def _pull_roster(session: Session, campaign: Campaign, c: Connection, actor: str) -> IngestResult:
+    """Load the HR roster from an HR connection, like an uploaded roster file."""
+    pulled = _run(c, lambda m, cfg, sec: m.pull_roster(cfg, sec))
+    df = pd.DataFrame(pulled.rows, columns=HR_CANONICAL)
+    mappings = [ColumnMapping(source="hr_roster", target=col, matched_column=col, confidence=1.0, method="exact")
+                for col in HR_CANONICAL]
+    filename = f"{c.kind}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
+    result = load_hr_frame(session, campaign, df, pulled.raw_bytes(), filename, mappings, actor, source=c.kind)
+    record_event(session, campaign, "source.pulled", {
+        "snapshot_id": result.snapshot.id, "connection_id": c.id, "connection_name": c.name, "kind": c.kind,
+        "config": c.config, "warnings": pulled.warnings}, actor)
+    result.warnings = pulled.warnings + result.warnings
+    return result
+
+
+def start_finch(tenant_id: uuid.UUID, company_name: str) -> Dict[str, Any]:
+    """Begin connecting an HR system: a Finch Connect link for this workspace.
+
+    The Finch customer ID carries the workspace's ID so the finishing step can check that the
+    code it receives was started from the same workspace."""
+    name = (company_name or "").strip()
+    if not name:
+        raise ConnectorError("Enter the company's name.")
+    customer_id = f"{tenant_id}.{uuid.uuid4().hex[:12]}"
+    return {"connect_url": finch.start_session(customer_id, name, _finch_redirect())}
+
+
+def _finch_redirect() -> str:
+    from backend.mailer import app_url
+
+    return app_url(finch.REDIRECT_PATH)
+
+
+def finish_finch(session: Session, tenant_id: uuid.UUID, code: str, actor: str) -> Dict[str, Any]:
+    if not (code or "").strip():
+        raise ConnectorError("Finch didn't send a sign-in code back. Start the connection again.")
+    token = finch.exchange_code(code.strip(), _finch_redirect())
+    if not str(token.get("customer_id") or "").startswith(f"{tenant_id}."):
+        raise ConnectorError("This Finch sign-in was started from a different workspace. Switch to that workspace "
+                             "and connect again.")
+    config = finch.config_from_token(token)
+    name = f"{(config.get('provider_id') or 'HR').replace('_', ' ').title()} via Finch"
+    if config.get("company_name"):
+        name += f" ({config['company_name']})"
+    out = create(session, tenant_id, "finch", name, config, {"access_token": token["access_token"]}, actor)
+    try:
+        return test(session, out["id"])
+    except ConnectorError as exc:
+        # Saved; the status shows the problem (often Finch still syncing the first time).
+        session.flush()
+        return {**_out(_get(session, out["id"])), "message": str(exc)}
 
 
 def verify_with_pull(session: Session, campaign: Campaign, application_id: uuid.UUID, conn_id: uuid.UUID,

@@ -9,6 +9,7 @@ import { API_BASE_URL, authEnabled } from './config'
 import { useApi, useToken } from './api'
 import { useWorkspace, WorkspaceProvider } from './workspace'
 import WorkspaceSettingsPage from './pages/WorkspaceSettings'
+import { FinchCallbackPage } from './pages/Connections'
 
 const API_URL = `${API_BASE_URL}/upload`
 
@@ -610,6 +611,7 @@ export default function App() {
           <Route path="/scan" element={<AppMain />} />
           <Route path="/campaigns" element={<RequireAuth><Scoped><CampaignsPage /></Scoped></RequireAuth>} />
           <Route path="/campaigns/:id" element={<RequireAuth><Scoped><CampaignDetailPage /></Scoped></RequireAuth>} />
+          <Route path="/workspace/finch-callback" element={<RequireAuth><Scoped><FinchCallbackPage /></Scoped></RequireAuth>} />
           <Route path="/workspace" element={<RequireAuth><Scoped><WorkspaceSettingsPage /></Scoped></RequireAuth>} />
           <Route path="*" element={<div className="empty"><p>Page not found.</p></div>} />
         </Routes>

@@ -39,6 +39,7 @@ started the review and decided all 7 items on https://uar-copilot.vercel.app.
 | 11 | #16 | Microsoft Entra ID connector (`connectors/entra_id.py`, kind `entra_id`): app registration with client credentials (tenant ID, client ID, secret), Graph application permissions User.Read.All, RoleManagement.Read.Directory, AuditLog.Read.All; users (disabled, guests, `signInActivity` with fallback when the tenant lacks P1/P2) and `directoryRoles?$expand=members` as entitlements; catalog adds Entra roles (rule set 2026.11.4); Connections form with setup steps; `/live-check set up Entra`. Tested with recorded-format Graph responses only; not yet against a real tenant |
 | 12 | #17 | Email via Resend (`backend/mailer.py`, best-effort, `mailer.transport_factory` for tests): workspace invitation emails (re-inviting an invited person updates the role and resends); on start review each assigned reviewer is emailed and auto-added as an invited Reviewer member (`domain/notifications.py`, inside a savepoint so email never blocks the review); owner "Email reminders" button (`POST /campaigns/{id}/reminders`) copies the reviewer's HR manager once the due date has passed; ledger events `review.reviewers_notified`, `review.reminders_sent`; emails carry counts + link only. Env `RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL`. No automatic schedule yet (reminders are a button) |
 | 13 | #18 | Weekly automatic reminders: GitHub Actions `.github/workflows/weekly-reminders.yml` (Mondays 14:17 UTC + manual run) POSTs `/internal/weekly-reminders` with `X-Cron-Secret` (env `CRON_SECRET` on Render = repo Actions secret `CRON_SECRET`; skips quietly if the GitHub secret is unset); `notifications.run_weekly` reminds in-review campaigns with `campaign.auto_reminders` (migration 0008, default on, owner toggle `POST /campaigns/{id}/auto-reminders`) not emailed in 6 days (`campaign.last_reminder_at`, set by review start and every reminder); ledger actor `system:weekly-reminders`. Chosen over an in-app timer because the Render web service is on the **free plan** and sleeps |
+| 14 | (this PR) | HR rosters through Finch (`connectors/finch.py`, kind `finch`): Finch Connect flow (`POST /connections/finch/session` → Connect link; Finch redirects to `/workspace/finch-callback`; `POST /connections/finch/complete` exchanges the code, checks the Finch `customer_id` starts with this workspace's id, saves + tests). Products company/directory/individual/employment; directory paged, individual/employment batched; rows in HR canonical columns loaded by `ingest.load_hr_frame` (snapshot `hr_roster`, source `finch`), same Sources → Pull from a connection button. Employee ID = payroll `source_id` when present; work email only; rehire clears an old end date; warnings for missing work emails and terminated people without end dates. Env `FINCH_CLIENT_ID`, `FINCH_CLIENT_SECRET`, optional `FINCH_SANDBOX=finch`; the Finch app needs redirect URI `APP_URL/workspace/finch-callback`. Tested with recorded-format responses only |
 
 **Phase 1 remaining, in the recommended order:**
 - B2. Tickets by email are built: campaign managers can email one ticket per unticketed open/done
@@ -50,9 +51,9 @@ started the review and decided all 7 items on https://uar-copilot.vercel.app.
   existing tickets (including Jira) and resolved changes. Delivery does not mark a change done or
   verified. Uses the existing Resend setup; no new environment variables or migration.
 - **Connectors, next ones** (decided 2026-11-15): Google Workspace and Jira Cloud are built (#12).
-  Entra ID is built (#16). Next: HR rosters through Finch (decided 2026-11-16: MSP clients are mostly
+  Entra ID is built (#16). Finch HR rosters built (slice 14). Next: Okta, GitHub, AWS IAM Identity Center (Finch was decided 2026-11-16: MSP clients are mostly
   on payroll providers like Gusto, ADP, Paychex, Justworks, Rippling; Finch covers them with one
-  integration), then Okta, GitHub, AWS IAM Identity Center. Workday
+  integration). Workday
   directly only when a larger customer needs it. Also: expand Google admin roles assigned to groups
   (today they produce a warning).
 - Verify a sending domain in Resend and set `EMAIL_FROM` (until then Resend only delivers to the account owner).
@@ -102,7 +103,8 @@ started the review and decided all 7 items on https://uar-copilot.vercel.app.
   `CONNECTOR_SECRET_KEY` (Fernet key for connection credentials; set 2026-11-15; never change
   it without re-adding connections), `ANTHROPIC_API_KEY` (Claude suggestions; added by the user
   2026-11-16), `RESEND_API_KEY` / `EMAIL_FROM` (email; the user adds them), `CRON_SECRET`
-  (weekly reminders; the user sets the same value here and as the GitHub Actions secret). The web
+  (weekly reminders; the user sets the same value here and as the GitHub Actions secret),
+  `FINCH_CLIENT_ID` / `FINCH_CLIENT_SECRET` (+ `FINCH_SANDBOX=finch` while testing; HR via Finch). The web
   service is on Render's **free plan** (sleeps when idle; first request after sleep is slow).
 - **Database**: Render Postgres `uar-copilot-db` (`dpg-dbpr4o56e07s73b82po0-a`), **free plan,
   expires 2026-12-11**; upgrade before real customer data. External connections are blocked (empty
